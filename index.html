@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="ta">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="robots" content="noindex, nofollow" />
+    <title>A.M.V Season System</title>
+    <meta name="description" content="மாணவர்களின் season ticket & fee details ஐ manage பண்ண ஒரு smart மற்றும் easy-to-use web application.">
+    <meta name="author" content="AMV" />
+
+    <!-- PWA Manifest -->
+    <link rel="manifest" href="/manifest.json" />
+
+    <!-- Theme color -->
+    <meta name="theme-color" content="#7F77DD" />
+    <meta name="msapplication-TileColor" content="#7F77DD" />
+
+    <!-- iOS PWA Support -->
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="apple-mobile-web-app-title" content="AMV Season" />
+    <link rel="apple-touch-icon" href="/icons/icon-192x192.png" />
+    <link rel="apple-touch-icon" sizes="152x152" href="/icons/icon-152x152.png" />
+
+    <!-- Favicon -->
+    <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192x192.png" />
+    <link rel="icon" type="image/png" sizes="96x96" href="/icons/icon-96x96.png" />
+
+    <!-- OneSignal Push Notifications -->
+    <script src="https://cdn.onesignal.com/sdks/web/v16/OneSignalSDK.page.js" defer></script>
+    <script>
+      window.OneSignalDeferred = window.OneSignalDeferred || [];
+      OneSignalDeferred.push(async function(OneSignal) {
+        await OneSignal.init({
+          appId: "9e291139-d8e8-46e6-a559-8e40e52df108",
+          serviceWorkerParam: { scope: "/" },
+          serviceWorkerPath: "OneSignalSDKWorker.js",
+          allowLocalhostAsSecureOrigin: true,
+          notifyButton: { enable: false },
+        });
+      });
+    </script>
+
+    <!-- OG Tags -->
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content="A.M.V Season System" />
+    <meta property="og:description" content="மாணவர்களின் season ticket & fee details manage பண்ண" />
+    <meta name="twitter:card" content="summary" />
+    <meta name="twitter:title" content="A.M.V Season System" />
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
