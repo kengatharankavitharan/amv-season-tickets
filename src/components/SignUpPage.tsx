@@ -183,46 +183,8 @@ export default function SignUpPage({ onBack }: Props) {
         });
         if (loginError) {
           if (loginError.message.toLowerCase().includes("email not confirmed")) {
-            // Email verify ஆகல — ஆனா student data insert பண்ணணும்!
-            await supabase.from("students").upsert({
-              user_id: userId,
-              email: form.email,
-              full_name: form.full_name,
-              gender: form.gender || null,
-              address: form.address || null,
-              dob: form.dob || null,
-              nic: form.nic || null,
-              school_id: form.school_id || null,
-              batch: form.batch as any,
-              stream: form.stream as any,
-              student_phone: form.student_phone,
-              parent_name: form.parent_name || null,
-              parent_phone: form.parent_phone || null,
-              auto_id: "",
-              payment_status: "pending",
-              account_status: "active",
-            }, { onConflict: "user_id" });
-            await supabase.from("user_roles").upsert(
-              { user_id: userId, role: "student" },
-              { onConflict: "user_id,role" }
-            );
+            // Never write student or role data without an authenticated session.
             setEmailPending(true);
-            // Also try to save signature even in email-pending path
-            if (signatureDataUrl) {
-              try {
-                const byteStr = atob(signatureDataUrl.split(",")[1]);
-                const arr = new Uint8Array(byteStr.length);
-                for (let i = 0; i < byteStr.length; i++) arr[i] = byteStr.charCodeAt(i);
-                const blob = new Blob([arr], { type: "image/png" });
-                const { data: sigData, error: sigErr } = await supabase.storage.from("student-documents")
-                  .upload(`signatures/signature_${userId}.png`, blob, { upsert: true, contentType: "image/png" });
-                if (sigData && !sigErr) {
-                  await supabase.from("students")
-                    .update({ signature_url: sigData.path } as any)
-                    .eq("user_id", userId);
-                }
-              } catch (e) { console.error("[signup emailPending] sig upload failed", e); }
-            }
             setSubmitting(false);
             return;
           }
@@ -232,6 +194,12 @@ export default function SignUpPage({ onBack }: Props) {
         }
         activeSession = signInData.session;
         if (activeSession) await new Promise(r => setTimeout(r, 600));
+      }
+
+      if (!activeSession || activeSession.user.id !== userId) {
+        setError("No matching login session. Please sign in with your email and password or verify your email before continuing.");
+        setSubmitting(false);
+        return;
       }
 
       // Step 3: INSERT student row directly (no trigger needed)
@@ -257,13 +225,14 @@ export default function SignUpPage({ onBack }: Props) {
         }, { onConflict: "user_id" });
 
       if (insertError) {
-        console.error("Student insert error:", insertError);
+        throw new Error("Student profile could not be saved: " + insertError.message);
       }
 
       // Step 3b: Insert user role
-      await supabase
+      const { error: roleError } = await supabase
         .from("user_roles")
-        .upsert({ user_id: userId, role: "student" }, { onConflict: "user_id,role" });
+        .upsert({ user_id: userId, role: "student" }, { onConflict: "user_id,role", ignoreDuplicates: true });
+      if (roleError) throw new Error("Student role could not be saved: " + roleError.message);
 
       // Step 4: Permission letter upload (optional)
       if (letterFile) {
@@ -339,7 +308,7 @@ export default function SignUpPage({ onBack }: Props) {
                 style={{ background: "rgba(34,197,94,0.1)", border: "1px solid rgba(34,197,94,0.25)" }}>
                 <motion.div animate={{ opacity: [1, 0.3, 1] }} transition={{ duration: 1.5, repeat: Infinity }}
                   className="w-1.5 h-1.5 rounded-full bg-green-400" />
-                <span className="text-[11px] font-semibold text-green-400">Registration complete</span>
+                <span className="text-[11px] font-semibold text-green-400">Email verification required</span>
               </motion.div>
 
               <div className="relative w-24 h-24 flex items-center justify-center">
@@ -364,7 +333,7 @@ export default function SignUpPage({ onBack }: Props) {
                   WebkitBackgroundClip: "text", WebkitTextFillColor: "transparent",
                 }}>உங்கள் Email-ஐ<br/>Verify பண்ணுங்க</h2>
                 <p className="text-[12px]" style={{ color: "rgba(147,197,253,0.55)" }}>
-                  Verification link அனுப்பப்பட்டது
+                  Check your email. Your student profile and documents are not yet saved.
                 </p>
               </div>
 
