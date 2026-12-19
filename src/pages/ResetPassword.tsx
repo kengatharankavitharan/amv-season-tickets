@@ -14,69 +14,68 @@ export default function ResetPassword() {
   const [error, setError] = useState("");
   const [success, setSuccess] = useState(false);
   const [validLink, setValidLink] = useState(false);
+  const [checking, setChecking] = useState(true);
   const navigate = useNavigate();
 
   useEffect(() => {
-    const hash = window.location.hash;
-    const search = window.location.search;
-
-    // Method 1: query params token_hash (new Supabase PKCE flow)
-    if (search.includes("token_hash")) {
-      const params = new URLSearchParams(search);
-      const tokenHash = params.get("token_hash");
-      const type = params.get("type");
-      if (tokenHash && type === "recovery") {
-        supabase.auth.verifyOtp({ token_hash: tokenHash, type: "recovery" })
-          .then(({ error }) => {
-            if (!error) setValidLink(true);
-          });
-      }
-    }
-    // Method 2: hash access_token (old flow)
-    else if (hash && hash.includes("access_token")) {
-      const params = new URLSearchParams(hash.replace("#", ""));
-      const accessToken = params.get("access_token");
-      const refreshToken = params.get("refresh_token") || "";
-      const type = params.get("type");
-      if (accessToken && type === "recovery") {
-        supabase.auth.setSession({ access_token: accessToken, refresh_token: refreshToken })
-          .then(({ error }) => {
-            if (!error) setValidLink(true);
-          });
-      }
-    }
-    // Method 3: existing session
-    else {
-      supabase.auth.getSession().then(({ data }) => {
-        if (data.session) setValidLink(true);
-      });
-    }
-
-    const { data: { subscription } } = supabase.auth.onAuthStateChange((event) => {
-      if (event === "PASSWORD_RECOVERY") {
-        setValidLink(true);
-      }
+    let active = true;
+    const params = new URLSearchParams(window.location.search);
+    const hash = new URLSearchParams(window.location.hash.slice(1));
+    const acceptRecovery = () => { if (active) { setValidLink(true); setChecking(false); } };
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
+      if (event === "PASSWORD_RECOVERY" && session) acceptRecovery();
     });
-    return () => subscription.unsubscribe();
+
+    const tokenHash = params.get("token_hash");
+    if (tokenHash && params.get("type") === "recovery") {
+      void supabase.auth.verifyOtp({ token_hash: tokenHash, type: "recovery" }).then(({ data, error }) => {
+        if (!active) return;
+        if (!error && data.session) {
+          window.history.replaceState(null, "", window.location.pathname);
+          acceptRecovery();
+        } else setChecking(false);
+      }).catch(() => { if (active) setChecking(false); });
+    } else if (hash.get("type") === "recovery" && hash.get("access_token") && hash.get("refresh_token")) {
+      // Legacy confirmation URLs: let Supabase validate the recovery session.
+      void supabase.auth.setSession({
+        access_token: hash.get("access_token")!,
+        refresh_token: hash.get("refresh_token")!,
+      }).then(({ data, error }) => {
+        if (!active) return;
+        if (!error && data.session) {
+          window.history.replaceState(null, "", window.location.pathname);
+          acceptRecovery();
+        } else setChecking(false);
+      }).catch(() => { if (active) setChecking(false); });
+    }
+    // Do not accept an unrelated existing login as proof of a password-recovery link.
+    const timer = window.setTimeout(() => { if (active) setChecking(false); }, 2500);
+    return () => { active = false; window.clearTimeout(timer); subscription.unsubscribe(); };
   }, []);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!validLink || submitting) return;
     if (password.length < 6) { setError("Password must be at least 6 characters"); return; }
     if (password !== confirmPassword) { setError("Passwords do not match"); return; }
 
     setSubmitting(true);
     setError("");
 
-    const { error: updateError } = await supabase.auth.updateUser({ password });
-
-    if (updateError) {
-      setError(updateError.message);
-    } else {
+    try {
+      const { error: updateError } = await supabase.auth.updateUser({ password });
+      if (updateError) throw updateError;
+      const { error: logoutError } = await supabase.auth.signOut();
+      if (logoutError) {
+        setError("Password updated. Please sign out and log in again.");
+        setValidLink(false);
+        return;
+      }
       setSuccess(true);
-      setTimeout(() => navigate("/"), 3000);
-    }
-    setSubmitting(false);
+      setTimeout(() => navigate("/", { replace: true }), 2000);
+    } catch (err: any) {
+      setError(err?.message || "Password update failed.");
+    } finally { setSubmitting(false); }
   };
 
   if (success) {
@@ -95,6 +94,10 @@ export default function ResetPassword() {
     );
   }
 
+  if (checking) {
+    return <div className="min-h-screen gradient-hero flex items-center justify-center p-4"><p role="status">Checking your recovery link...</p></div>;
+  }
+
   if (!validLink) {
     return (
       <div className="min-h-screen gradient-hero flex items-center justify-center p-4">
@@ -105,7 +108,7 @@ export default function ResetPassword() {
             </div>
             <h2 className="text-xl font-bold text-foreground">Invalid Link</h2>
             <p className="text-sm text-muted-foreground">
-              இந்த link expire ஆகிவிட்டது அல்லது invalid. மீண்டும் Forgot Password try பண்ணுங்க.
+              {error || "இந்த link expire ஆகிவிட்டது அல்லது invalid. மீண்டும் Forgot Password try பண்ணுங்க."}
             </p>
             <Button onClick={() => navigate("/")} className="w-full h-12 gradient-primary text-primary-foreground font-semibold">
               Login Page-க்கு போக
