@@ -282,17 +282,18 @@ export default function LoginPage({ onLogin, onSignUp, lang = "en" }: Props) {
   }, []);
 
   const handleSubmit = async () => {
-    if (!email || !password) return;
+    if (!email.trim() || !password || submitting) return;
     setSubmitting(true);
     setError("");
-    const result = await onLogin(email, password);
+    try {
+    const result = await onLogin(email.trim().toLowerCase(), password);
     if (!result.success) {
       const raw = result.error?.toLowerCase() ?? "";
       let msg = result.error ?? ta("Login failed.", "Login தோல்வியடைந்தது.");
       if (raw.includes("invalid login") || raw.includes("invalid credentials")) {
         msg = ta("Incorrect email or password.", "Email அல்லது password தவறு.");
       } else if (raw.includes("email not confirmed")) {
-        msg = ta("Please confirm your email first.", "உங்கள் email-ஐ confirm பண்ணுங்க.");
+        msg = ta("Email not verified. Open Student Registration to request a verification code.", "Email verify ஆகவில்லை. Student Registration-ல் OTP பெறுங்கள்.");
       } else if (raw.includes("too many requests") || raw.includes("rate limit")) {
         msg = ta("Too many attempts. Please wait.", "அதிக முயற்சி. காத்திருங்க.");
       } else if (raw.includes("network") || raw.includes("fetch")) {
@@ -300,7 +301,9 @@ export default function LoginPage({ onLogin, onSignUp, lang = "en" }: Props) {
       }
       setError(msg);
     }
-    setSubmitting(false);
+    } catch {
+      setError(ta("Unable to sign in. Check your connection and try again.", "இணைப்பைச் சரிபார்த்து மீண்டும் முயற்சிக்கவும்."));
+    } finally { setSubmitting(false); }
   };
 
   if (showForgotPassword) return <ForgotPasswordPage onBack={() => setShowForgotPassword(false)} lang={currentLang} />;
