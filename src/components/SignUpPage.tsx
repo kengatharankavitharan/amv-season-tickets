@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import {
   Bus, Lock, Eye, EyeOff, Mail, Phone, MapPin,
@@ -13,6 +13,8 @@ import SignaturePad from "@/components/SignaturePad";
 
 interface Props {
   onBack: () => void;
+  onComplete: () => Promise<void>;
+  resumeEmail?: string;
 }
 
 const STEP_LABELS = ["Account", "Personal Info", "Permission", "Signature"];
@@ -62,14 +64,23 @@ function StyledInput({ value, onChange, type = "text", placeholder, onFocus, onB
   );
 }
 
-export default function SignUpPage({ onBack }: Props) {
-  const [step, setStep] = useState(1);
+export default function SignUpPage({ onBack, onComplete, resumeEmail }: Props) {
+  const [step, setStep] = useState(resumeEmail ? 2 : 1);
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirm, setShowConfirm] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
-  const [success, setSuccess] = useState(false);
+  const [verified, setVerified] = useState(Boolean(resumeEmail));
+  const [otp, setOtp] = useState("");
+  const [resendAt, setResendAt] = useState(0);
+  const [now, setNow] = useState(Date.now());
+  const [notice, setNotice] = useState("");
   const [emailPending, setEmailPending] = useState(false);
+  useEffect(() => {
+    if (!emailPending) return;
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [emailPending]);
   const [letterFile, setLetterFile] = useState<File | null>(null);
   const [letterPreviewUrl, setLetterPreviewUrl] = useState<string | null>(null);
   const [focused, setFocused] = useState<string | null>(null);
@@ -77,7 +88,7 @@ export default function SignUpPage({ onBack }: Props) {
   const [signatureSaved, setSignatureSaved] = useState(false);
 
   const [form, setForm] = useState({
-    email: "", password: "", confirmPassword: "",
+    email: resumeEmail || "", password: "", confirmPassword: "",
     full_name: "", gender: "", address: "", dob: "", nic: "",
     school_id: "", batch: "2026", stream: "Mathematics",
     student_phone: "", parent_name: "", parent_phone: "",
@@ -130,348 +141,187 @@ export default function SignUpPage({ onBack }: Props) {
 
   const isLetterRequired = form.batch === "2028" || form.batch === "2029";
 
-  const handleNext = () => {
-    if (step === 1 && validateStep1()) setStep(2);
-    else if (step === 2 && validateStep2()) setStep(3);
-    else if (step === 3) setStep(4);
+  const normalizedEmail = () => form.email.trim().toLowerCase();
+  const startCooldown = () => {
+    const time = Date.now();
+    setNow(time);
+    setResendAt(time + 60_000);
+  };
+
+  const sendSignupCode = async () => {
+    if (!validateStep1() || submitting) return;
+    setSubmitting(true);
+    setError("");
+    try {
+      const { data, error: authError } = await supabase.auth.signUp({
+        email: normalizedEmail(),
+        password: form.password,
+        options: { emailRedirectTo: window.location.origin },
+      });
+      if (authError) throw authError;
+      if (!data.user) throw new Error("Account creation failed. Please try again.");
+      if (data.session) {
+        await supabase.auth.signOut();
+        throw new Error("Email confirmation is not enabled. Please contact the school administrator.");
+      }
+      setForm(p => ({ ...p, email: normalizedEmail(), password: "", confirmPassword: "" }));
+      setOtp("");
+      setNotice("Check your inbox and spam folder for the verification code.");
+      startCooldown();
+      setEmailPending(true);
+    } catch (err: any) {
+      setError(err?.message || "Unable to send verification email. Try again.");
+    } finally { setSubmitting(false); }
+  };
+
+  const resendCode = async () => {
+    if (submitting || Date.now() < resendAt) return;
+    setSubmitting(true);
+    setError("");
+    setNotice("");
+    try {
+      const { error: resendError } = await supabase.auth.resend({
+        type: "signup", email: normalizedEmail(),
+      });
+      if (resendError) throw resendError;
+      setOtp("");
+      setNotice("If registration is pending, a new code has been requested. Check your email.");
+      startCooldown();
+    } catch (err: any) {
+      setError(err?.message || "Unable to resend verification code.");
+    } finally { setSubmitting(false); }
+  };
+
+  const verifyCode = async () => {
+    if (submitting) return;
+    if (!/^\d{6}$/.test(otp)) { setError("Enter the 6-digit verification code."); return; }
+    setSubmitting(true);
+    setError("");
+    try {
+      const { data, error: verifyError } = await supabase.auth.verifyOtp({
+        email: normalizedEmail(), token: otp, type: "email",
+      });
+      if (verifyError) throw verifyError;
+      if (!data.session || !data.user?.email_confirmed_at) {
+        throw new Error("Email verification could not be completed.");
+      }
+      setVerified(true);
+      setEmailPending(false);
+      setOtp("");
+      setStep(2);
+    } catch (err: any) {
+      setError(err?.message || "Verification failed. Request a new code if it expired.");
+    } finally { setSubmitting(false); }
   };
 
   const handleSubmit = async () => {
-    if (step < 4) { handleNext(); return; }
+    if (submitting) return;
+    if (step === 1) { await sendSignupCode(); return; }
+    if (step === 2) { if (validateStep2()) setStep(3); return; }
+    if (step === 3) {
+      if (isLetterRequired && !letterFile) { setError("Parent permission letter is required for 2028/2029 batch"); return; }
+      setStep(4);
+      return;
+    }
+    if (!verified || !validateStep2()) return;
     if (!signatureSaved || !signatureDataUrl) { setError("கையொப்பம் கட்டாயம் — Sign பண்ணி Save பண்ணுங்க!"); return; }
     if (isLetterRequired && !letterFile) { setError("Parent permission letter is required for 2028/2029 batch"); return; }
-
     setSubmitting(true);
     setError("");
-
     try {
-      // Step 1: Auth user create
-      const { data: authData, error: authError } = await supabase.auth.signUp({
-        email: form.email,
-        password: form.password,
-        options: {
-          emailRedirectTo: window.location.origin,
-          data: {
-            full_name: form.full_name,
-            student_phone: form.student_phone,
-            batch: form.batch,
-            stream: form.stream,
-          },
-        },
-      });
-
-      if (authError) {
-        if (authError.message.toLowerCase().includes("already registered") ||
-            authError.message.toLowerCase().includes("user already exists")) {
-          setError("இந்த email-ல் account ஏற்கனவே இருக்கு. Login பண்ணுங்க.");
-        } else {
-          setError(authError.message);
-        }
-        setSubmitting(false);
-        return;
+      const { data: { user }, error: authError } = await supabase.auth.getUser();
+      if (authError || !user?.email_confirmed_at || user.email?.toLowerCase() !== normalizedEmail()) {
+        throw new Error("Your verified session has expired. Sign in again to finish registration.");
       }
-      if (!authData.user) { setError("Account creation failed. Try again."); setSubmitting(false); return; }
+      const userId = user.id;
+      const { data: roles, error: rolesError } = await supabase.from("user_roles").select("role").eq("user_id", userId);
+      if (rolesError) throw rolesError;
+      if (roles?.some(r => r.role === "admin")) throw new Error("An admin account cannot register as a student.");
 
-      const userId = authData.user.id;
+      // Never overwrite an existing student record or reset existing payment history.
+      const { data: existing, error: existingError } = await supabase.from("students")
+        .select("id").eq("user_id", userId).maybeSingle();
+      if (existingError) throw existingError;
+      if (existing) { await onComplete(); return; }
 
-      // Step 2: Session இல்லன்னா signInWithPassword try
-      let activeSession = authData.session;
-      if (!activeSession) {
-        const { data: signInData, error: loginError } = await supabase.auth.signInWithPassword({
-          email: form.email,
-          password: form.password,
-        });
-        if (loginError) {
-          if (loginError.message.toLowerCase().includes("email not confirmed")) {
-            // Email verify ஆகல — ஆனா student data insert பண்ணணும்!
-            await supabase.from("students").upsert({
-              user_id: userId,
-              email: form.email,
-              full_name: form.full_name,
-              gender: form.gender || null,
-              address: form.address || null,
-              dob: form.dob || null,
-              nic: form.nic || null,
-              school_id: form.school_id || null,
-              batch: form.batch as any,
-              stream: form.stream as any,
-              student_phone: form.student_phone,
-              parent_name: form.parent_name || null,
-              parent_phone: form.parent_phone || null,
-              auto_id: "",
-              payment_status: "pending",
-              account_status: "active",
-            }, { onConflict: "user_id" });
-            await supabase.from("user_roles").upsert(
-              { user_id: userId, role: "student" },
-              { onConflict: "user_id,role" }
-            );
-            setEmailPending(true);
-            // Also try to save signature even in email-pending path
-            if (signatureDataUrl) {
-              try {
-                const byteStr = atob(signatureDataUrl.split(",")[1]);
-                const arr = new Uint8Array(byteStr.length);
-                for (let i = 0; i < byteStr.length; i++) arr[i] = byteStr.charCodeAt(i);
-                const blob = new Blob([arr], { type: "image/png" });
-                const { data: sigData, error: sigErr } = await supabase.storage.from("student-documents")
-                  .upload(`signatures/signature_${userId}.png`, blob, { upsert: true, contentType: "image/png" });
-                if (sigData && !sigErr) {
-                  await supabase.from("students")
-                    .update({ signature_url: sigData.path } as any)
-                    .eq("user_id", userId);
-                }
-              } catch (e) { console.error("[signup emailPending] sig upload failed", e); }
-            }
-            setSubmitting(false);
-            return;
-          }
-          setError("Login after signup failed: " + loginError.message);
-          setSubmitting(false);
-          return;
-        }
-        activeSession = signInData.session;
-        if (activeSession) await new Promise(r => setTimeout(r, 600));
-      }
+      const { data: matchingEmail, error: matchError } = await supabase.from("students")
+        .select("id").eq("email", normalizedEmail()).maybeSingle();
+      if (matchError) throw matchError;
+      if (matchingEmail) throw new Error("A student record already exists for this email. Please contact the school administrator.");
 
-      // Step 3: INSERT student row directly (no trigger needed)
-      const { error: insertError } = await supabase
-        .from("students")
-        .upsert({
-          user_id: userId,
-          email: form.email,
-          full_name: form.full_name,
-          gender: form.gender || null,
-          address: form.address || null,
-          dob: form.dob || null,
-          nic: form.nic || null,
-          school_id: form.school_id || null,
-          batch: form.batch as any,
-          stream: form.stream as any,
-          student_phone: form.student_phone,
-          parent_name: form.parent_name || null,
-          parent_phone: form.parent_phone || null,
-          auto_id: "",
-          payment_status: "pending",
-          account_status: "active",
-        }, { onConflict: "user_id" });
+      const signatureBytes = Uint8Array.from(atob(signatureDataUrl.split(",")[1]), c => c.charCodeAt(0));
+      const { data: signature, error: signatureError } = await supabase.storage.from("student-documents")
+        .upload(`signatures/signature_${userId}.png`, new Blob([signatureBytes], { type: "image/png" }),
+          { upsert: true, contentType: "image/png" });
+      if (signatureError || !signature) throw new Error("Signature upload failed. Please try again.");
 
-      if (insertError) {
-        console.error("Student insert error:", insertError);
-      }
-
-      // Step 3b: Insert user role
-      await supabase
-        .from("user_roles")
-        .upsert({ user_id: userId, role: "student" }, { onConflict: "user_id,role" });
-
-      // Step 4: Permission letter upload (optional)
+      let permissionPath: string | null = null;
       if (letterFile) {
-        const fileExt = letterFile.name.split(".").pop();
-        const fileName = `permission_${userId}.${fileExt}`;
-        const { data: uploadData, error: uploadError } = await supabase.storage
-          .from("student-documents")
-          .upload(`permission-letters/${fileName}`, letterFile, { upsert: true });
-        console.log("Permission upload result:", uploadData, uploadError);
-        if (uploadData && !uploadError) {
-          await supabase
-            .from("students")
-            .update({ permission_letter_url: uploadData.path })
-            .eq("user_id", userId);
-        }
+        const ext = letterFile.name.split(".").pop()?.toLowerCase();
+        const { data: letter, error: letterError } = await supabase.storage.from("student-documents")
+          .upload(`permission-letters/permission_${userId}.${ext}`, letterFile, { upsert: true });
+        if (letterError || !letter) throw new Error("Permission letter upload failed. Please try again.");
+        permissionPath = letter.path;
       }
-
-      // Step 4b: Signature upload
-      if (signatureDataUrl) {
-        try {
-          const byteStr = atob(signatureDataUrl.split(",")[1]);
-          const arr = new Uint8Array(byteStr.length);
-          for (let i = 0; i < byteStr.length; i++) arr[i] = byteStr.charCodeAt(i);
-          const blob = new Blob([arr], { type: "image/png" });
-          const sigFileName = `signature_${userId}.png`;
-          const { data: sigData, error: sigError } = await supabase.storage
-            .from("student-documents")
-            .upload(`signatures/${sigFileName}`, blob, { upsert: true, contentType: "image/png" });
-          if (sigData && !sigError) {
-            await supabase
-              .from("students")
-              .update({ signature_url: sigData.path } as any)
-              .eq("user_id", userId);
-          } else {
-            console.error("[signup] sig upload error:", sigError);
-          }
-        } catch (sigErr) {
-          console.warn("[signup] signature upload failed", sigErr);
-        }
-      }
-
-      // Step 5: Success!
-      setSuccess(true);
-
+      const { error: roleError } = await supabase.from("user_roles").upsert(
+        { user_id: userId, role: "student" }, { onConflict: "user_id,role", ignoreDuplicates: true });
+      if (roleError) throw roleError;
+      const { error: insertError } = await supabase.from("students").insert({
+        user_id: userId,
+        email: normalizedEmail(),
+        full_name: form.full_name.trim(),
+        gender: form.gender,
+        address: form.address.trim(),
+        dob: form.dob,
+        nic: form.nic.trim(),
+        school_id: form.school_id.trim(),
+        batch: form.batch as any,
+        stream: form.stream as any,
+        student_phone: form.student_phone.trim(),
+        parent_name: form.parent_name.trim(),
+        parent_phone: form.parent_phone.trim(),
+        signature_url: signature.path,
+        permission_letter_url: permissionPath,
+      } as any);
+      if (insertError) throw insertError;
+      await onComplete();
     } catch (err: any) {
-      setError(err?.message || "An unexpected error occurred");
-      setSubmitting(false);
-    }
+      setError(err?.message || "Unable to complete registration. Your existing records have not been overwritten.");
+    } finally { setSubmitting(false); }
   };
 
   if (emailPending) {
+    const seconds = Math.max(0, Math.ceil((resendAt - now) / 1000));
     return (
-      <div className="min-h-screen flex items-center justify-center p-4 relative overflow-hidden" style={{ background: "#060d1f" }}>
-        <div className="absolute inset-0" style={{ background: "radial-gradient(ellipse 60% 50% at 50% 40%, rgba(59,130,246,0.12) 0%, transparent 65%)" }} />
-        <div className="absolute inset-0 opacity-[0.02]" style={{
-          backgroundImage: "linear-gradient(rgba(147,197,253,1) 1px, transparent 1px), linear-gradient(90deg, rgba(147,197,253,1) 1px, transparent 1px)",
-          backgroundSize: "56px 56px",
-        }} />
-        <motion.div initial={{ opacity: 0, scale: 0.88, y: 20 }} animate={{ opacity: 1, scale: 1, y: 0 }}
-          transition={{ type: "spring", stiffness: 220, damping: 22 }}
-          className="relative z-10 w-full max-w-[360px]">
-          <div className="rounded-[28px] overflow-hidden" style={{
-            background: "rgba(13,22,48,0.92)",
-            border: "1px solid rgba(59,130,246,0.2)",
-            backdropFilter: "blur(32px)",
-            boxShadow: "0 40px 80px rgba(0,0,0,0.6), 0 0 0 1px rgba(255,255,255,0.03) inset",
-          }}>
-            <div className="h-[2px]" style={{ background: "linear-gradient(90deg, transparent, #3b82f6, #60a5fa, #3b82f6, transparent)" }} />
-            <div className="p-8 flex flex-col items-center gap-5">
-
-              <motion.div initial={{ opacity: 0, y: -8 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.1 }}
-                className="flex items-center gap-2 px-4 py-1.5 rounded-full"
-                style={{ background: "rgba(34,197,94,0.1)", border: "1px solid rgba(34,197,94,0.25)" }}>
-                <motion.div animate={{ opacity: [1, 0.3, 1] }} transition={{ duration: 1.5, repeat: Infinity }}
-                  className="w-1.5 h-1.5 rounded-full bg-green-400" />
-                <span className="text-[11px] font-semibold text-green-400">Registration complete</span>
-              </motion.div>
-
-              <div className="relative w-24 h-24 flex items-center justify-center">
-                <motion.div animate={{ scale: [1, 1.12, 1], opacity: [0.4, 0.1, 0.4] }}
-                  transition={{ duration: 2.5, repeat: Infinity }}
-                  className="absolute inset-[-12px] rounded-full"
-                  style={{ border: "1px solid rgba(59,130,246,0.2)" }} />
-                <motion.div animate={{ scale: [1, 1.08, 1], opacity: [0.6, 0.2, 0.6] }}
-                  transition={{ duration: 2.5, repeat: Infinity, delay: 0.3 }}
-                  className="absolute inset-0 rounded-full"
-                  style={{ border: "1.5px solid rgba(59,130,246,0.3)" }} />
-                <motion.div animate={{ scale: [1, 1.06, 1] }} transition={{ duration: 2, repeat: Infinity }}
-                  className="w-[72px] h-[72px] rounded-full flex items-center justify-center"
-                  style={{ background: "rgba(59,130,246,0.12)", border: "1.5px solid rgba(59,130,246,0.3)" }}>
-                  <Mail className="w-8 h-8 text-blue-400" />
-                </motion.div>
-              </div>
-
-              <div className="text-center space-y-2">
-                <h2 className="text-[22px] font-black tracking-tight leading-tight" style={{
-                  background: "linear-gradient(135deg, #ffffff, #93c5fd, #60a5fa)",
-                  WebkitBackgroundClip: "text", WebkitTextFillColor: "transparent",
-                }}>உங்கள் Email-ஐ<br/>Verify பண்ணுங்க</h2>
-                <p className="text-[12px]" style={{ color: "rgba(147,197,253,0.55)" }}>
-                  Verification link அனுப்பப்பட்டது
-                </p>
-              </div>
-
-              <div className="flex items-center gap-2 px-4 py-2 rounded-full" style={{
-                background: "rgba(59,130,246,0.08)", border: "1px solid rgba(59,130,246,0.18)"
-              }}>
-                <Mail className="w-3.5 h-3.5 text-blue-400" />
-                <span className="text-[11px] font-semibold" style={{ color: "#93c5fd" }}>{form.email}</span>
-              </div>
-
-              <div className="w-full rounded-2xl p-4" style={{
-                background: "rgba(59,130,246,0.05)", border: "1px solid rgba(59,130,246,0.12)"
-              }}>
-                <p className="text-[9px] font-bold tracking-[2px] uppercase mb-3" style={{ color: "rgba(147,197,253,0.35)" }}>
-                  அடுத்து என்ன செய்யணும்?
-                </p>
-                <div className="space-y-3">
-                  {[
-                    "உங்கள் email inbox திறங்க",
-                    "AMV-இன் verification mail பாருங்க",
-                    "Confirm your email link-ஐ click பண்ணுங்க",
-                    "பிறகு login பண்ணலாம்!",
-                  ].map((text, i) => (
-                    <motion.div key={i} initial={{ opacity: 0, x: -10 }} animate={{ opacity: 1, x: 0 }}
-                      transition={{ delay: 0.3 + i * 0.1 }}
-                      className="flex items-center gap-3">
-                      <div className="w-6 h-6 rounded-full flex items-center justify-center flex-shrink-0 text-[10px] font-bold"
-                        style={{ background: "rgba(59,130,246,0.15)", border: "1px solid rgba(59,130,246,0.25)", color: "#60a5fa" }}>
-                        {i + 1}
-                      </div>
-                      <span className="text-[11px]" style={{ color: "rgba(147,197,253,0.7)" }}>{text}</span>
-                    </motion.div>
-                  ))}
-                </div>
-              </div>
-
-              <p className="text-[10px]" style={{ color: "rgba(147,197,253,0.3)" }}>
-                Mail வரலன்னா spam/junk folder பாருங்க
-              </p>
-
-              <motion.button whileTap={{ scale: 0.97 }} onClick={onBack}
-                className="relative w-full h-[52px] rounded-2xl font-bold text-sm text-white overflow-hidden"
-                style={{ background: "linear-gradient(135deg, #1d4ed8, #3b82f6)", boxShadow: "0 8px 24px rgba(59,130,246,0.35)" }}>
-                <motion.div animate={{ x: ["-100%", "200%"] }}
-                  transition={{ duration: 2.5, repeat: Infinity, repeatDelay: 1.5 }}
-                  className="absolute inset-y-0 w-1/3 pointer-events-none"
-                  style={{ background: "linear-gradient(90deg, transparent, rgba(255,255,255,0.12), transparent)", transform: "skewX(-12deg)" }} />
-                <span className="relative flex items-center justify-center gap-2">
-                  <ArrowLeft className="w-4 h-4" />
-                  Login Page-க்கு போக
-                </span>
-              </motion.button>
-
-            </div>
-            <div className="h-px" style={{ background: "linear-gradient(90deg, transparent, rgba(59,130,246,0.2), transparent)" }} />
+      <div className="min-h-screen flex items-center justify-center p-5" style={{ background: "#060d1f" }}>
+        <motion.div initial={{ opacity: 0, y: 15 }} animate={{ opacity: 1, y: 0 }}
+          className="w-full max-w-sm rounded-3xl p-6 space-y-5 text-white border border-blue-500/20 bg-slate-900">
+          <div className="flex justify-center"><Mail className="w-12 h-12 text-blue-400" /></div>
+          <div className="text-center space-y-2">
+            <h2 className="text-xl font-bold">Verify your email</h2>
+            <p className="text-sm text-slate-300">Enter the 6-digit code sent to</p>
+            <p className="text-sm font-semibold break-all text-blue-300">{form.email}</p>
+            <p className="text-xs text-slate-400">மின்னஞ்சலில் வந்த OTP இலக்கங்களை உள்ளிடுங்கள்.</p>
           </div>
-        </motion.div>
-      </div>
-    );
-  }
-
-  if (success) {
-    return (
-      <div className="min-h-screen flex items-center justify-center p-5 relative overflow-hidden" style={{ background: "#060d1f" }}>
-        <div className="absolute inset-0" style={{
-          background: "radial-gradient(ellipse 60% 50% at 50% 40%, rgba(34,197,94,0.14) 0%, transparent 65%)",
-        }} />
-        <motion.div initial={{ opacity: 0, scale: 0.85 }} animate={{ opacity: 1, scale: 1 }}
-          transition={{ type: "spring", stiffness: 200, damping: 20 }}
-          className="relative z-10 w-full max-w-[340px] text-center">
-          <div className="rounded-3xl overflow-hidden" style={{
-            background: "rgba(13,22,48,0.8)", border: "1px solid rgba(34,197,94,0.2)",
-            backdropFilter: "blur(24px)", boxShadow: "0 32px 64px rgba(0,0,0,0.5)",
-          }}>
-            <div className="h-px" style={{ background: "linear-gradient(90deg, transparent, rgba(34,197,94,0.6), transparent)" }} />
-            <div className="p-8 space-y-5">
-              <motion.div animate={{ scale: [1, 1.1, 1] }} transition={{ duration: 1.5, repeat: Infinity }}
-                className="w-20 h-20 rounded-full flex items-center justify-center mx-auto"
-                style={{ background: "rgba(34,197,94,0.15)", border: "2px solid rgba(34,197,94,0.3)" }}>
-                <GraduationCap className="w-10 h-10 text-green-400" />
-              </motion.div>
-              <div>
-                <h2 className="text-xl font-black mb-1" style={{
-                  background: "linear-gradient(135deg, #fff, #86efac, #22c55e)",
-                  WebkitBackgroundClip: "text", WebkitTextFillColor: "transparent",
-                }}>Registration Successful!</h2>
-                <p className="text-[12px] leading-relaxed" style={{ color: "rgba(147,197,253,0.55)" }}>
-                  உங்கள் account ready! Dashboard-க்கு போகிறோம்...
-                </p>
-              </div>
-              <div className="space-y-3">
-                <div className="flex items-center justify-center gap-2">
-                  <div className="w-5 h-5 border-2 rounded-full animate-spin"
-                    style={{ borderColor: "rgba(34,197,94,0.3)", borderTopColor: "#22c55e" }} />
-                  <span className="text-[11px]" style={{ color: "rgba(147,197,253,0.5)" }}>
-                    Loading dashboard...
-                  </span>
-                </div>
-                <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ delay: 4 }}>
-                  <button onClick={onBack} className="text-[11px] font-semibold underline"
-                    style={{ color: "rgba(96,165,250,0.7)" }}>
-                    Loading slow? Click here to login manually
-                  </button>
-                </motion.div>
-              </div>
-            </div>
-          </div>
+          <form onSubmit={e => { e.preventDefault(); void verifyCode(); }} className="space-y-4">
+            <label htmlFor="signup-otp" className="sr-only">Verification code</label>
+            <input id="signup-otp" inputMode="numeric" autoComplete="one-time-code"
+              value={otp} onChange={e => { setOtp(e.target.value.replace(/\D/g, "").slice(0, 6)); setError(""); }}
+              maxLength={6} placeholder="000000" disabled={submitting}
+              className="w-full h-14 bg-slate-950 border border-blue-400/40 rounded-xl text-center text-2xl tracking-[0.35em] font-mono focus:ring-2 focus:ring-blue-500 outline-none" />
+            {error && <p role="alert" className="text-sm text-red-300">{error}</p>}
+            {notice && <p role="status" className="text-xs text-slate-400 text-center">{notice}</p>}
+            <button type="submit" disabled={submitting || otp.length !== 6}
+              className="w-full h-12 rounded-xl bg-blue-600 font-bold disabled:opacity-50">
+              {submitting ? "Please wait..." : "Verify & continue"}
+            </button>
+          </form>
+          <button type="button" onClick={resendCode} disabled={submitting || seconds > 0}
+            className="w-full text-sm font-semibold text-blue-300 disabled:opacity-50">
+            {seconds > 0 ? `Resend code in ${seconds}s` : "Resend verification code"}
+          </button>
+          <button type="button" disabled={submitting} onClick={() => { setEmailPending(false); setError(""); setOtp(""); setNotice(""); }}
+            className="w-full text-sm text-slate-400">Change email / Go back</button>
         </motion.div>
       </div>
     );
@@ -492,11 +342,11 @@ export default function SignUpPage({ onBack }: Props) {
 
       <motion.div initial={{ opacity: 0, y: -10 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.1 }}
         className="relative z-10 flex items-center justify-between px-5 pt-4 pb-2">
-        <button onClick={step === 1 ? onBack : () => { setStep(step - 1); setError(""); }}
+        <button disabled={submitting} onClick={step === 1 || (step === 2 && verified) ? onBack : () => { setStep(step - 1); setError(""); }}
           className="flex items-center gap-1.5 transition-colors"
           style={{ color: "rgba(147,197,253,0.5)" }}>
           <ArrowLeft className="w-4 h-4" />
-          <span className="text-[11px] font-semibold">{step === 1 ? "Back" : "Previous"}</span>
+          <span className="text-[11px] font-semibold">{step === 1 || (step === 2 && verified) ? "Back" : "Previous"}</span>
         </button>
 
         <div className="flex items-center gap-1.5">
@@ -983,8 +833,10 @@ export default function SignUpPage({ onBack }: Props) {
             style={{ background: "linear-gradient(90deg, transparent, rgba(255,255,255,0.1), transparent)", transform: "skewX(-12deg)" }} />
           <span className="relative flex items-center justify-center gap-2">
             {submitting
-              ? <><span className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />Creating account...</>
-              : step < 4
+              ? <><span className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />Please wait...</>
+              : step === 1
+                ? <>Send verification code <ArrowRight className="w-4 h-4" /></>
+                : step < 4
                 ? <>Next Step <ArrowRight className="w-4 h-4" /></>
                 : <>Create Account <Sparkles className="w-4 h-4" /></>}
           </span>
