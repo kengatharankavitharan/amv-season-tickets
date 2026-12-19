@@ -430,7 +430,7 @@ export default function AdminDashboard({
       {/* All Admins Collections - Real-time */}
       <div className="space-y-2">
         <p className="text-[10px] text-muted-foreground font-medium uppercase tracking-wide px-1">
-          {T(lang, "Admin Collections", "அட்மின் வசூல்")}
+          {T(lang, "Admin Collection", "அட்மின் வசூல்")}
         </p>
         {allAdminsStats.length === 0 ? (
           <div className="glass-card rounded-2xl px-4 py-3 text-xs text-muted-foreground text-center border border-border/40">
