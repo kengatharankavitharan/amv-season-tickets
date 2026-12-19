@@ -30,7 +30,7 @@ function ProfileSetupLoader({ onRetry, lang }: { onRetry: () => void; lang: "en"
 }
 
 export default function Index() {
-  const { accessGranted, user, loading: authLoading, verifyAccessCode, login, logout } = useAuth();
+  const { accessGranted, user, supabaseUser, loading: authLoading, authError, refreshProfile, verifyAccessCode, login, logout } = useAuth();
   const store = useStore();
   const {
     notifyPaymentUpdate,
@@ -312,6 +312,19 @@ export default function Index() {
 
   if (!accessGranted) return <AccessCodePage onVerify={verifyAccessCode} lang={lang} />;
 
+  // Keep the wizard mounted across the OTP-created auth session. Resume incomplete verified profiles on login.
+  if (showSignUp || (!authLoading && user?.role === "student" && !user.studentId)) {
+    return <SignUpPage
+      resumeEmail={showSignUp ? undefined : user?.email}
+      onBack={() => { void (async () => { try { if (supabaseUser) await logout(); setShowSignUp(false); } catch { window.alert("Sign out failed. Please try again."); } })(); }}
+      onComplete={async () => {
+        if (!await refreshProfile()) throw new Error("Profile saved, but dashboard could not load. Please try again.");
+        await store.fetchAll();
+        setShowSignUp(false);
+      }}
+    />;
+  }
+
   if (authLoading) {
     return (
       <div className="min-h-screen gradient-hero flex items-center justify-center">
@@ -320,8 +333,15 @@ export default function Index() {
     );
   }
 
+  if (authError) {
+    return <div className="min-h-screen grid place-items-center p-6"><div className="max-w-sm space-y-4 text-center">
+      <h1 className="text-xl font-semibold">Could not load your account</h1><p role="alert" className="text-sm text-destructive">{authError}</p>
+      <button className="rounded-lg px-4 py-2 bg-primary text-primary-foreground" onClick={() => void refreshProfile()}>Try again</button>
+      <button className="block mx-auto text-sm underline" onClick={() => void logout()}>Sign out</button>
+    </div></div>;
+  }
+
   if (!user) {
-    if (showSignUp) return <SignUpPage onBack={() => setShowSignUp(false)} />;
     return <LoginPage onLogin={login} onSignUp={() => setShowSignUp(true)} lang={lang} />;
   }
 
