@@ -19,159 +19,84 @@ export function useAuth() {
   const [supabaseUser, setSupabaseUser] = useState<User | null>(null);
   const [appUser, setAppUser] = useState<AppUser | null>(null);
   const [loading, setLoading] = useState(true);
-  const retryRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  const resolveRole = useCallback(async (user: User, retryCount = 0) => {
+  const [authError, setAuthError] = useState("");
+  const generation = useRef(0);
+  const resolveRole = useCallback(async (user: User) => {
+    const request = ++generation.current;
+    setLoading(true);
+    setAuthError("");
     try {
-      const { data: roles, error: rolesError } = await supabase
-        .from("user_roles")
-        .select("role")
-        .eq("user_id", user.id);
-
-      // If query fails (network / RLS), retry
-      if (rolesError && retryCount < 5) {
-        retryRef.current = setTimeout(() => resolveRole(user, retryCount + 1), 1540);
-        return;
-      }
-
-      const isAdmin = roles?.some(r => r.role === "admin") ?? false;
-      const role: UserRole = isAdmin ? "admin" : "student";
-
+      const { data: roles, error: rolesError } = await supabase.from("user_roles").select("role").eq("user_id", user.id);
+      if (rolesError) throw rolesError;
+      const role: UserRole = roles?.some(r => r.role === "admin") ? "admin" : "student";
       let studentId: string | undefined;
       if (role === "student") {
-        // user_id-ல பாரு
-        const { data: byUserId } = await supabase
-          .from("students")
-          .select("id")
-          .eq("user_id", user.id)
-          .maybeSingle();
-
-        if (byUserId) {
-          studentId = byUserId.id;
-        } else if (user.email) {
-          // email-ல பாரு
-          const { data: byEmail } = await supabase
-            .from("students")
-            .select("id")
-            .eq("email", user.email)
-            .maybeSingle();
-
-          if (byEmail) {
-            // user_id link பண்ணு (ignore errors — RLS or duplicate)
-            try {
-              await supabase
-                .from("students")
-                .update({ user_id: user.id })
-                .eq("id", byEmail.id);
-            } catch (_) { /* ignore */ }
-            studentId = byEmail.id;
-          }
-        }
-
-        // இன்னும் கிடைக்கல்லன்னா retry (max 20 × 1.5s = 30s)
-        if (!studentId && retryCount < 20) {
-          retryRef.current = setTimeout(() => {
-            resolveRole(user, retryCount + 1);
-          }, 1540);
-          return;
-        }
-
-        // 30s-க்கு பிறகும் இல்லன்னா — last attempt: create student row
-        if (!studentId) {
-          try {
-            const { data: newStudent, error: createErr } = await supabase
-              .from("students")
-              .upsert({
-                user_id: user.id,
-                email: user.email ?? "",
-                full_name: user.user_metadata?.full_name ?? (user.email?.split("@")[0] ?? "Student"),
-                student_phone: user.user_metadata?.student_phone ?? "",
-                batch: (user.user_metadata?.batch ?? "2026") as any,
-                stream: (user.user_metadata?.stream ?? "Mathematics") as any,
-                auto_id: "",
-                payment_status: "pending" as any,
-                account_status: "active" as any,
-              } as any, { onConflict: "user_id" })
-              .select("id")
-              .maybeSingle();
-            if (!createErr && newStudent) {
-              studentId = newStudent.id;
-            }
-          } catch (_) { /* ignore */ }
-
-          // Still nothing — show ProfileSetupLoader
-          if (!studentId) {
-            setAppUser({
-              id: user.id,
-              email: user.email ?? "",
-              role,
-              studentId: undefined,
-            });
-            setLoading(false);
-            return;
+        if (!user.email_confirmed_at) throw new Error("Please verify your email before continuing.");
+        const { data: profile, error: profileError } = await supabase.from("students")
+          .select("id").eq("user_id", user.id).maybeSingle();
+        if (profileError) throw profileError;
+        studentId = profile?.id;
+        // Legacy records are only linked when a verified email matches an unclaimed record.
+        if (!studentId && user.email) {
+          const { data: unlinked, error: linkError } = await supabase.from("students")
+            .select("id").eq("email", user.email.toLowerCase()).is("user_id", null).maybeSingle();
+          if (linkError) throw linkError;
+          if (unlinked) {
+            const { data: linked, error: updateError } = await supabase.from("students")
+              .update({ user_id: user.id }).eq("id", unlinked.id).is("user_id", null).select("id").maybeSingle();
+            if (updateError) throw updateError;
+            studentId = linked?.id;
           }
         }
       }
-
-      setAppUser({
-        id: user.id,
-        email: user.email ?? "",
-        role,
-        studentId,
-      });
-      setLoading(false);
-    } catch (e) {
-      console.error("resolveRole error:", e);
-      if (retryCount < 20) {
-        retryRef.current = setTimeout(() => resolveRole(user, retryCount + 1), 1540);
-      } else {
-        // Give up retrying — set user without studentId so they see the app
-        setAppUser({
-          id: user.id,
-          email: user.email ?? "",
-          role: "student",
-          studentId: undefined,
-        });
-        setLoading(false);
+      if (request !== generation.current) return false;
+      setAppUser({ id: user.id, email: user.email ?? "", role, studentId });
+      return true;
+    } catch (err: any) {
+      if (request === generation.current) {
+        setAppUser(null);
+        setAuthError(err?.message || "Could not load your account. Try again.");
       }
+      return false;
+    } finally {
+      if (request === generation.current) setLoading(false);
     }
   }, []);
 
+  const refreshProfile = useCallback(async () => {
+    const { data: { user }, error } = await supabase.auth.getUser();
+    if (error || !user) return false;
+    setSupabaseUser(user);
+    return await resolveRole(user);
+  }, [resolveRole]);
+
   useEffect(() => {
     let mounted = true;
-
-    const { data: { subscription } } = supabase.auth.onAuthStateChange(async (_event, session) => {
+    let pending: ReturnType<typeof setTimeout> | undefined;
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
       if (!mounted) return;
       const user = session?.user ?? null;
+      if (event === "TOKEN_REFRESHED" || event === "USER_UPDATED") {
+        setSupabaseUser(user);
+        return;
+      }
+      if (pending) clearTimeout(pending);
+      ++generation.current;
       setSupabaseUser(user);
-      if (user) {
-        setLoading(true);
-        // Small delay to let DB writes settle after signup
-        setTimeout(() => {
-          if (mounted) resolveRole(user);
-        }, 300);
-      } else {
-        if (retryRef.current) clearTimeout(retryRef.current);
+      if (!user) {
         setAppUser(null);
+        setAuthError("");
         setLoading(false);
+        return;
       }
+      setLoading(true);
+      pending = setTimeout(() => { if (mounted) void resolveRole(user); }, 0);
     });
-
-    supabase.auth.getSession().then(({ data: { session } }) => {
-      if (!mounted) return;
-      const user = session?.user ?? null;
-      setSupabaseUser(user);
-      if (user) {
-        resolveRole(user);
-      } else {
-        setLoading(false);
-      }
-    });
-
     return () => {
       mounted = false;
+      ++generation.current;
       subscription.unsubscribe();
-      if (retryRef.current) clearTimeout(retryRef.current);
+      if (pending) clearTimeout(pending);
     };
   }, [resolveRole]);
 
@@ -185,16 +110,18 @@ export function useAuth() {
   }, []);
 
   const login = useCallback(async (email: string, password: string): Promise<{ success: boolean; error?: string }> => {
-    const { error } = await supabase.auth.signInWithPassword({ email, password });
+    const { error } = await supabase.auth.signInWithPassword({ email: email.trim().toLowerCase(), password });
     if (error) return { success: false, error: error.message };
     return { success: true };
   }, []);
 
   const logout = useCallback(async () => {
-    await supabase.auth.signOut();
+    const { error } = await supabase.auth.signOut();
+    if (error) throw error;
+    ++generation.current;
     setAppUser(null);
     setSupabaseUser(null);
   }, []);
 
-  return { accessGranted, user: appUser, supabaseUser, loading, verifyAccessCode, login, logout };
+  return { accessGranted, user: appUser, supabaseUser, loading, authError, refreshProfile, verifyAccessCode, login, logout };
 }
