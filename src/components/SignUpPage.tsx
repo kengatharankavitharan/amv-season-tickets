@@ -194,7 +194,7 @@ export default function SignUpPage({ onBack, onComplete, resumeEmail }: Props) {
 
   const verifyCode = async () => {
     if (submitting) return;
-    if (!/^\d{6}$/.test(otp)) { setError("Enter the 6-digit verification code."); return; }
+    if (!/^\d{6,10}$/.test(otp)) { setError("Enter all digits of the verification code from your email."); return; }
     setSubmitting(true);
     setError("");
     try {
@@ -299,19 +299,19 @@ export default function SignUpPage({ onBack, onComplete, resumeEmail }: Props) {
           <div className="flex justify-center"><Mail className="w-12 h-12 text-blue-400" /></div>
           <div className="text-center space-y-2">
             <h2 className="text-xl font-bold">Verify your email</h2>
-            <p className="text-sm text-slate-300">Enter the 6-digit code sent to</p>
+            <p className="text-sm text-slate-300">Enter the full verification code sent to</p>
             <p className="text-sm font-semibold break-all text-blue-300">{form.email}</p>
             <p className="text-xs text-slate-400">மின்னஞ்சலில் வந்த OTP இலக்கங்களை உள்ளிடுங்கள்.</p>
           </div>
           <form onSubmit={e => { e.preventDefault(); void verifyCode(); }} className="space-y-4">
             <label htmlFor="signup-otp" className="sr-only">Verification code</label>
             <input id="signup-otp" inputMode="numeric" autoComplete="one-time-code"
-              value={otp} onChange={e => { setOtp(e.target.value.replace(/\D/g, "").slice(0, 6)); setError(""); }}
-              maxLength={6} placeholder="000000" disabled={submitting}
-              className="w-full h-14 bg-slate-950 border border-blue-400/40 rounded-xl text-center text-2xl tracking-[0.35em] font-mono focus:ring-2 focus:ring-blue-500 outline-none" />
+              value={otp} onChange={e => { setOtp(e.target.value.replace(/\D/g, "").slice(0, 10)); setError(""); }}
+              maxLength={10} placeholder="Enter code" disabled={submitting}
+              className="w-full h-14 bg-slate-950 border border-blue-400/40 rounded-xl text-center text-xl tracking-[0.15em] font-mono focus:ring-2 focus:ring-blue-500 outline-none" />
             {error && <p role="alert" className="text-sm text-red-300">{error}</p>}
             {notice && <p role="status" className="text-xs text-slate-400 text-center">{notice}</p>}
-            <button type="submit" disabled={submitting || otp.length !== 6}
+            <button type="submit" disabled={submitting || otp.length < 6 || otp.length > 10}
               className="w-full h-12 rounded-xl bg-blue-600 font-bold disabled:opacity-50">
               {submitting ? "Please wait..." : "Verify & continue"}
             </button>
