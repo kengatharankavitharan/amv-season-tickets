@@ -30,23 +30,23 @@ export default function ForgotPasswordPage({ onBack, lang = "en" }: Props) {
   }, []);
 
   const handleSubmit = async () => {
-    if (!email.trim()) {
-      setError(ta("Email is required.", "மின்னஞ்சல் தேவை."));
+    const address = email.trim().toLowerCase();
+    if (!/^\S+@\S+\.\S+$/.test(address)) {
+      setError(ta("Enter a valid email address.", "சரியான மின்னஞ்சலை உள்ளிடுங்கள்."));
       return;
     }
+    if (submitting) return;
     setSubmitting(true);
     setError("");
-
-    const { error: resetError } = await supabase.auth.resetPasswordForEmail(email, {
-      redirectTo: `${window.location.origin}/reset-password`,
-    });
-
-    if (resetError) {
-      setError(resetError.message);
-    } else {
+    try {
+      const { error: resetError } = await supabase.auth.resetPasswordForEmail(address, {
+        redirectTo: `${window.location.origin}/reset-password`,
+      });
+      if (resetError) throw resetError;
       setSent(true);
-    }
-    setSubmitting(false);
+    } catch (err: any) {
+      setError(err?.message || ta("Unable to send reset email. Try again.", "மீண்டும் முயற்சிக்கவும்."));
+    } finally { setSubmitting(false); }
   };
 
   const canSubmit = email.trim() && !submitting;
